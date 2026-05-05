@@ -1,0 +1,27 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: rate-limiting-gateway
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      timeout: 2s
+  cloud:
+    gateway:
+      routes:
+        - id: httpbin-route
+          uri: https://httpbin.org
+          predicates:
+            - Path=/api/test/**
+          filters:
+            - RewritePath=/api/test/?(?<segment>.*), /anything/${segment}
+            - TokenBucketRateLimiter=20,10,1
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus

@@ -1,0 +1,3 @@
+com\gateway\GatewayApplication.class
+com\gateway\config\RedisConfig.class
+com\gateway\controller\TestController.class
