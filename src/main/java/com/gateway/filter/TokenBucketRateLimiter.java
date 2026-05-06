@@ -1,5 +1,6 @@
 package com.gateway.filter;
 
+import com.gateway.config.ApiKeyPlanRegistry;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cloud.gateway.filter.GatewayFilter;
@@ -17,6 +18,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 
 @Slf4j
 @Component
@@ -24,22 +26,26 @@ public class TokenBucketRateLimiter extends AbstractGatewayFilterFactory<TokenBu
 
     private static final String BUCKET_KEY_PREFIX = "rate_limit:bucket:";
     private static final String HEADER_X_FORWARDED_FOR = "X-Forwarded-For";
+    private static final String HEADER_X_API_KEY = "X-API-Key";
 
     private final ReactiveStringRedisTemplate redisTemplate;
-    private final RedisScript<List> tokenBucketRedisScript;
+    private final RedisScript<List<?>> tokenBucketRedisScript;
+    private final ApiKeyPlanRegistry apiKeyPlanRegistry;
 
     public TokenBucketRateLimiter(
             ReactiveStringRedisTemplate redisTemplate,
-            RedisScript<List> tokenBucketRedisScript
+            RedisScript<List<?>> tokenBucketRedisScript,
+            ApiKeyPlanRegistry apiKeyPlanRegistry
     ) {
         super(Config.class);
         this.redisTemplate = redisTemplate;
         this.tokenBucketRedisScript = tokenBucketRedisScript;
+        this.apiKeyPlanRegistry = apiKeyPlanRegistry;
     }
 
     @Override
     public List<String> shortcutFieldOrder() {
-        return List.of("capacity", "refillTokens", "requestedTokens");
+        return List.of("requestedTokens");
     }
 
     @Override
@@ -47,24 +53,26 @@ public class TokenBucketRateLimiter extends AbstractGatewayFilterFactory<TokenBu
         validate(config);
 
         return (exchange, chain) -> {
-            String clientKey = resolveClientKey(exchange.getRequest());
-            String bucketKey = BUCKET_KEY_PREFIX + clientKey;
+            String suppliedApiKey = exchange.getRequest().getHeaders().getFirst(HEADER_X_API_KEY);
+            ApiKeyPlanRegistry.PlanConfig planConfig = apiKeyPlanRegistry.resolvePlan(suppliedApiKey);
+            String consumerKey = resolveConsumerKey(exchange.getRequest(), suppliedApiKey);
+            String bucketKey = BUCKET_KEY_PREFIX + planConfig.getTierName().toLowerCase(Locale.ROOT) + ":" + consumerKey;
             long nowMillis = System.currentTimeMillis();
-            long ttlSeconds = Math.max(60, (config.getCapacity() / config.getRefillTokens()) * 2L);
+            long ttlSeconds = Math.max(60, (planConfig.getCapacity() / planConfig.getRefillTokensPerSecond()) * 2L);
 
             return redisTemplate.execute(
                             tokenBucketRedisScript,
                             List.of(bucketKey),
                             List.of(
-                                    String.valueOf(config.getRefillTokens()),
-                                    String.valueOf(config.getCapacity()),
+                                    String.valueOf(planConfig.getRefillTokensPerSecond()),
+                                    String.valueOf(planConfig.getCapacity()),
                                     String.valueOf(config.getRequestedTokens()),
                                     String.valueOf(nowMillis),
                                     String.valueOf(ttlSeconds)
                             )
                     )
                     .next()
-                    .flatMap(result -> handleScriptResult(exchange, chain, result))
+                    .flatMap(result -> handleScriptResult(exchange, chain, result, planConfig))
                     .onErrorResume(ex -> {
                         // Fail-open keeps downstream systems available when Redis is unhealthy.
                         log.error("Rate limiter Redis execution failed, allowing request", ex);
@@ -73,7 +81,12 @@ public class TokenBucketRateLimiter extends AbstractGatewayFilterFactory<TokenBu
         };
     }
 
-    private Mono<Void> handleScriptResult(ServerWebExchange exchange, org.springframework.cloud.gateway.filter.GatewayFilterChain chain, List result) {
+    private Mono<Void> handleScriptResult(
+            ServerWebExchange exchange,
+            org.springframework.cloud.gateway.filter.GatewayFilterChain chain,
+            List<?> result,
+            ApiKeyPlanRegistry.PlanConfig planConfig
+    ) {
         if (result == null || result.size() < 2) {
             log.warn("Unexpected Redis script response: {}", result);
             return chain.filter(exchange);
@@ -82,6 +95,7 @@ public class TokenBucketRateLimiter extends AbstractGatewayFilterFactory<TokenBu
         int allowed = toInt(result.get(0));
         int remaining = Math.max(0, toInt(result.get(1)));
         exchange.getResponse().getHeaders().add("X-RateLimit-Remaining", String.valueOf(remaining));
+        exchange.getResponse().getHeaders().add("X-RateLimit-Tier", planConfig.getTierName());
 
         if (allowed == 1) {
             return chain.filter(exchange);
@@ -101,21 +115,21 @@ public class TokenBucketRateLimiter extends AbstractGatewayFilterFactory<TokenBu
 
     private void validate(Config config) {
         Objects.requireNonNull(config, "Rate limiter config is required");
-        if (config.getCapacity() <= 0) {
-            throw new IllegalArgumentException("capacity must be > 0");
-        }
-        if (config.getRefillTokens() <= 0) {
-            throw new IllegalArgumentException("refillTokens must be > 0");
-        }
         if (config.getRequestedTokens() <= 0) {
             throw new IllegalArgumentException("requestedTokens must be > 0");
         }
-        if (config.getRequestedTokens() > config.getCapacity()) {
-            throw new IllegalArgumentException("requestedTokens must be <= capacity");
-        }
     }
 
-    private String resolveClientKey(ServerHttpRequest request) {
+    private String resolveConsumerKey(ServerHttpRequest request, String suppliedApiKey) {
+        Optional<ApiKeyPlanRegistry.PlanConfig> registeredPlan = apiKeyPlanRegistry.resolveRegisteredPlan(suppliedApiKey);
+        if (registeredPlan.isPresent()) {
+            return suppliedApiKey.trim().toLowerCase(Locale.ROOT);
+        }
+        // Unregistered or missing API key is treated as free-tier anonymous traffic.
+        return "anonymous:" + resolveClientIp(request);
+    }
+
+    private String resolveClientIp(ServerHttpRequest request) {
         String forwardedFor = request.getHeaders().getFirst(HEADER_X_FORWARDED_FOR);
         if (StringUtils.hasText(forwardedFor)) {
             String firstIp = forwardedFor.split(",")[0].trim().toLowerCase(Locale.ROOT);
@@ -133,8 +147,6 @@ public class TokenBucketRateLimiter extends AbstractGatewayFilterFactory<TokenBu
 
     @Data
     public static class Config {
-        private int capacity;
-        private int refillTokens;
         private int requestedTokens = 1;
     }
 }

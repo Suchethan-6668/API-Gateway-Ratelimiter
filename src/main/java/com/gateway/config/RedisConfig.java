@@ -32,10 +32,11 @@ public class RedisConfig {
     }
 
     @Bean
-    public DefaultRedisScript<List> tokenBucketRedisScript() {
-        DefaultRedisScript<List> script = new DefaultRedisScript<>();
+    @SuppressWarnings("unchecked")
+    public DefaultRedisScript<List<?>> tokenBucketRedisScript() {
+        DefaultRedisScript<List<?>> script = new DefaultRedisScript<>();
         script.setScriptSource(new ResourceScriptSource(new ClassPathResource("rate_limiter.lua")));
-        script.setResultType(List.class);
+        script.setResultType((Class<List<?>>) (Class<?>) List.class);
         return script;
     }
 }

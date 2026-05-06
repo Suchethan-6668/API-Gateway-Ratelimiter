@@ -18,7 +18,7 @@ spring:
             - Path=/api/test/**
           filters:
             - RewritePath=/api/test/?(?<segment>.*), /anything/${segment}
-            - TokenBucketRateLimiter=20,10,1
+            - TokenBucketRateLimiter=1
 
 management:
   endpoints:

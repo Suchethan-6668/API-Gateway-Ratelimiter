@@ -1,0 +1,47 @@
+# ==========================================
+# Build and Compiled Output (Maven/Java)
+# ==========================================
+target/
+*.class
+*.jar
+*.war
+
+# ==========================================
+# IDE Specific Files
+# ==========================================
+# IntelliJ IDEA
+.idea/
+*.iml
+*.iws
+
+# VS Code / Cursor (Just in case you switch back!)
+.vscode/
+
+# Eclipse (Good practice if others collaborate with you)
+.settings/
+.project
+.classpath
+
+# ==========================================
+# Operating System Junk
+# ==========================================
+# Windows
+Thumbs.db
+ehthumbs.db
+$RECYCLE.BIN/
+
+# Mac (In case someone with a Mac clones your repo)
+.DS_Store
+
+# ==========================================
+# Logs and Runtime generated files
+# ==========================================
+*.log
+logs/
+
+# ==========================================
+# Security and Environment Variables (CRITICAL)
+# ==========================================
+.env
+*.pem
+*.key
